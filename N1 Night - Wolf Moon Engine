@@ -1,0 +1,132 @@
+
+// ==UserScript==
+// @name         N1 Night - Wolf Moon Engine (N1| Mridul k)
+// @namespace    N1-Night-Edition
+// @version      2.0
+// @description  Experimental world-direction Wolf Moon for Narrow.One
+// @match        https://narrow.one/*
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    const TAG = '[N1 Wolf Moon]';
+    const MOON_DIRECTION = 'normalize(vec3(0.55, 0.52, -0.65))';
+
+    const GLSL = `
+vec3 n1MoonDirection() {
+    return ${MOON_DIRECTION};
+}
+
+float n1Hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+vec3 n1CelestialSky(vec3 originalColor, vec3 direction) {
+    vec3 dir = normalize(direction);
+
+    vec2 skyUV = vec2(
+        atan(dir.z, dir.x) / 6.2831853 + 0.5,
+        asin(clamp(dir.y, -1.0, 1.0)) / 3.14159265 + 0.5
+    );
+
+    // Stationary stars
+    vec2 grid = vec2(180.0, 90.0);
+    vec2 cell = floor(skyUV * grid);
+    vec2 local = fract(skyUV * grid);
+
+    vec2 jitter = vec2(
+        n1Hash(cell + 13.7),
+        n1Hash(cell + 71.3)
+    ) * 0.72 + 0.14;
+
+    float starDistance = length((local - jitter) * grid);
+    float starExists = step(0.987, n1Hash(cell + 31.9));
+    float starShape = 1.0 - smoothstep(0.025, 0.11, starDistance);
+    float stars = starExists * starShape *
+        (0.35 + 0.65 * n1Hash(cell + 91.2));
+
+    vec3 result = originalColor +
+        vec3(0.76, 0.84, 1.0) * stars * 0.9;
+
+    // Large full golden Wolf Moon
+    vec3 moonDir = n1MoonDirection();
+    float moonDot = dot(dir, moonDir);
+    float moonAngle = acos(clamp(moonDot, -1.0, 1.0));
+
+    float moonMask = smoothstep(
+        cos(0.12), cos(0.105), moonDot
+    );
+
+    float glow = exp(
+        -(moonAngle * moonAngle) / (0.25 * 0.25)
+    );
+
+    vec3 moonColor = vec3(1.0, 0.84, 0.60);
+
+    float textureNoise =
+        sin(dir.x * 180.0) *
+        sin(dir.y * 145.0) *
+        sin(dir.z * 170.0);
+
+    moonColor *= 0.96 + textureNoise * 0.035;
+
+    result += vec3(1.0, 0.68, 0.38) * glow * 0.28;
+    result = mix(result, moonColor, moonMask);
+
+    return result;
+}
+`;
+
+    const MARKER = '//fragment shader for skydome';
+    const OUTPUT = 'gl_FragColor = LinearTosRGB(vec4(col, alpha));';
+
+    function patch(proto) {
+        if (!proto) return;
+
+        const original = proto.shaderSource;
+        if (typeof original !== 'function' || original.__n1WolfMoon) return;
+
+        function hookedShaderSource(shader, source) {
+            let modified = source;
+
+            if (
+                typeof source === 'string' &&
+                source.includes(MARKER) &&
+                source.includes(OUTPUT) &&
+                !source.includes('n1CelestialSky')
+            ) {
+                const mainIndex = source.indexOf('void main()');
+
+                if (mainIndex !== -1) {
+                    modified =
+                        source.slice(0, mainIndex) +
+                        GLSL + '\n' +
+                        source.slice(mainIndex);
+
+                    modified = modified.replace(
+                        OUTPUT,
+                        'col = n1CelestialSky(col, normalize(vec3(worldPos) - cameraPosition));\n' +
+                        OUTPUT
+                    );
+
+                    if (modified !== source) {
+                        console.log(TAG, 'Skydome shader patched.');
+                    }
+                }
+            }
+
+            return original.call(this, shader, modified);
+        }
+
+        hookedShaderSource.__n1WolfMoon = true;
+        proto.shaderSource = hookedShaderSource;
+    }
+
+    patch(window.WebGLRenderingContext?.prototype);
+    patch(window.WebGL2RenderingContext?.prototype);
+
+    console.log(TAG, 'Engine initialized. Waiting for skydome shader.');
+})();
