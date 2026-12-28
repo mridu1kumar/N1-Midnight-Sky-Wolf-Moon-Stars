@@ -1,0 +1,190 @@
+
+// ==UserScript==
+// @name         N1 Night - Starfield Engine
+// @namespace    N1-Night-Edition
+// @version      1.0
+// @description  Independent world-space starfield for Narrow.One
+// @match        https://narrow.one/*
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    const TAG = '[N1 Starfield Engine]';
+
+    const GLSL = `
+
+float n1StarHash(vec2 p) {
+    return fract(
+        sin(dot(p, vec2(127.1, 311.7))) * 43758.5453
+    );
+}
+
+vec3 n1AddStarfield(vec3 color, vec3 direction) {
+
+    vec3 dir = normalize(direction);
+
+    // Spherical sky coordinates.
+    // Stars are anchored to sky direction, not player position.
+    vec2 uv = vec2(
+        atan(dir.z, dir.x) / 6.2831853 + 0.5,
+        asin(clamp(dir.y, -1.0, 1.0)) / 3.14159265 + 0.5
+    );
+
+    // ---------------------------------
+    // LAYER 1: DENSE SMALL STARS
+    // ---------------------------------
+
+    vec2 grid = vec2(220.0, 110.0);
+    vec2 cell = floor(uv * grid);
+    vec2 local = fract(uv * grid);
+
+    vec2 jitter = vec2(
+        n1StarHash(cell + 13.7),
+        n1StarHash(cell + 71.3)
+    ) * 0.8 + 0.1;
+
+    float distanceToStar =
+        length((local - jitter) * grid);
+
+    float exists =
+        step(0.965, n1StarHash(cell + 31.9));
+
+    float radius = mix(
+        0.055,
+        0.16,
+        n1StarHash(cell + 51.2)
+    );
+
+    float shape = 1.0 - smoothstep(
+        radius * 0.45,
+        radius,
+        distanceToStar
+    );
+
+    float brightness = mix(
+        0.65,
+        1.0,
+        n1StarHash(cell + 91.2)
+    );
+
+    float smallStars = exists * shape * brightness;
+
+    vec3 smallColor = mix(
+        vec3(0.65, 0.78, 1.0),
+        vec3(1.0, 0.91, 0.76),
+        n1StarHash(cell + 111.4)
+    );
+
+    color += smallColor * smallStars * 2.0;
+
+    // ---------------------------------
+    // LAYER 2: BRIGHTER STARS
+    // ---------------------------------
+
+    vec2 grid2 = vec2(85.0, 43.0);
+    vec2 cell2 = floor(uv * grid2);
+    vec2 local2 = fract(uv * grid2);
+
+    vec2 jitter2 = vec2(
+        n1StarHash(cell2 + 201.0),
+        n1StarHash(cell2 + 301.0)
+    ) * 0.8 + 0.1;
+
+    float distance2 =
+        length((local2 - jitter2) * grid2);
+
+    float exists2 =
+        step(0.978, n1StarHash(cell2 + 401.0));
+
+    float brightShape = 1.0 - smoothstep(
+        0.045,
+        0.22,
+        distance2
+    );
+
+    float brightStars = exists2 * brightShape;
+
+    // Soft halo around brighter stars.
+    float halo = exp(
+        -distance2 * distance2 * 0.7
+    ) * exists2;
+
+    color += vec3(0.78, 0.87, 1.0) *
+        brightStars * 3.0;
+
+    color += vec3(0.48, 0.62, 1.0) *
+        halo * 0.22;
+
+    return color;
+}
+
+`;
+
+    const MARKER = '//fragment shader for skydome';
+
+    const OUTPUT =
+        'gl_FragColor = LinearTosRGB(vec4(col, alpha));';
+
+    function patch(proto) {
+
+        if (!proto) return;
+
+        const original = proto.shaderSource;
+
+        if (
+            typeof original !== 'function' ||
+            original.__n1Starfield
+        ) return;
+
+        function hookedShaderSource(shader, source) {
+
+            let modified = source;
+
+            if (
+                typeof source === 'string' &&
+                source.includes(MARKER) &&
+                source.includes(OUTPUT) &&
+                !source.includes('n1AddStarfield')
+            ) {
+
+                const mainIndex =
+                    source.indexOf('void main()');
+
+                if (mainIndex !== -1) {
+
+                    modified =
+                        source.slice(0, mainIndex) +
+                        GLSL + '\n' +
+                        source.slice(mainIndex);
+
+                    modified = modified.replace(
+                        OUTPUT,
+                        'col = n1AddStarfield(col, normalize(vec3(worldPos) - cameraPosition));\n' +
+                        OUTPUT
+                    );
+
+                    if (modified !== source) {
+                        console.log(
+                            TAG,
+                            'SUCCESS: Starfield shader injected.'
+                        );
+                    }
+                }
+            }
+
+            return original.call(this, shader, modified);
+        }
+
+        hookedShaderSource.__n1Starfield = true;
+        proto.shaderSource = hookedShaderSource;
+    }
+
+    patch(window.WebGLRenderingContext?.prototype);
+    patch(window.WebGL2RenderingContext?.prototype);
+
+    console.log(TAG, 'v1.0 initialized. Waiting for skydome.');
+
+})();
