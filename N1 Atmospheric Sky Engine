@@ -1,0 +1,212 @@
+
+// ==UserScript==
+// @name         N1 Atmospheric Sky Engine
+// @namespace    N1-Night-Edition
+// @version      0.1.1
+// @description  Midnight sky environment for Narrow.One
+// @match        https://narrow.one/*
+// @grant        unsafeWindow
+// @run-at       document-start
+// ==/UserScript==
+
+(() => {
+    "use strict";
+
+    const win = unsafeWindow;
+    const TAG = "[N1 Atmospheric Sky]";
+
+    // Prevent duplicate initialization.
+    if (win.N1AtmosphericSky) {
+        console.warn(TAG, "Already initialized.");
+        return;
+    }
+
+    const DEBUG = true;
+
+    // Midnight colour palette.
+    const MIDNIGHT_PALETTE = {
+        skyHighCol: [0.005, 0.008, 0.020],
+        skyMidCol:  [0.012, 0.018, 0.035],
+        skyLowCol:  [0.025, 0.030, 0.050]
+    };
+
+    const TARGET_UNIFORMS = new Set(
+        Object.keys(MIDNIGHT_PALETTE)
+    );
+
+    const uniformInfo = new WeakMap();
+    const hookedContexts = new WeakSet();
+    const loggedUniforms = new Set();
+
+    let enabled = true;
+    let contextsFound = 0;
+
+    function log(...args) {
+        if (DEBUG) console.log(TAG, ...args);
+    }
+
+    function hookContext(gl) {
+        if (!gl || hookedContexts.has(gl)) return;
+
+        hookedContexts.add(gl);
+        contextsFound++;
+
+        log("WebGL context detected:", contextsFound);
+
+        // Hook uniform location detection.
+        const originalGetUniformLocation =
+            gl.getUniformLocation;
+
+        gl.getUniformLocation = function(program, name) {
+            const location =
+                originalGetUniformLocation.call(this, program, name);
+
+            if (location !== null && TARGET_UNIFORMS.has(name)) {
+                uniformInfo.set(location, name);
+                log("Detected sky uniform:", name);
+            }
+
+            return location;
+        };
+
+        // Override individual uniform functions.
+        function hookUniform(method, components) {
+            const original = gl[method];
+
+            if (typeof original !== "function") {
+                log("Unsupported WebGL method:", method);
+                return;
+            }
+
+            gl[method] = function(location, ...values) {
+                const name = location
+                    ? uniformInfo.get(location)
+                    : undefined;
+
+                if (!enabled || !name) {
+                    return original.call(this, location, ...values);
+                }
+
+                const colour = MIDNIGHT_PALETTE[name];
+
+                if (!colour) {
+                    return original.call(this, location, ...values);
+                }
+
+                if (!loggedUniforms.has(name)) {
+                    loggedUniforms.add(name);
+                    log("Applying midnight colour:", name);
+                }
+
+                const output = [...colour];
+
+                if (components === 4) {
+                    output.push(values[3]);
+                }
+
+                return original.call(this, location, ...output);
+            };
+        }
+
+        hookUniform("uniform3f", 3);
+        hookUniform("uniform4f", 4);
+
+        // Handle vector-array uniforms.
+        const original3fv = gl.uniform3fv;
+
+        gl.uniform3fv = function(location, value) {
+            const name = location
+                ? uniformInfo.get(location)
+                : undefined;
+
+            if (enabled && name && MIDNIGHT_PALETTE[name]) {
+                return original3fv.call(
+                    this,
+                    location,
+                    new Float32Array(MIDNIGHT_PALETTE[name])
+                );
+            }
+
+            return original3fv.call(this, location, value);
+        };
+
+        const original4fv = gl.uniform4fv;
+
+        gl.uniform4fv = function(location, value) {
+            const name = location
+                ? uniformInfo.get(location)
+                : undefined;
+
+            if (enabled && name && MIDNIGHT_PALETTE[name]) {
+                return original4fv.call(
+                    this,
+                    location,
+                    new Float32Array([
+                        ...MIDNIGHT_PALETTE[name],
+                        value[3]
+                    ])
+                );
+            }
+
+            return original4fv.call(this, location, value);
+        };
+
+        log("WebGL context hooked successfully.");
+    }
+
+    // Intercept canvas WebGL creation.
+    const canvasPrototype =
+        win.HTMLCanvasElement.prototype;
+
+    const originalGetContext =
+        canvasPrototype.getContext;
+
+    canvasPrototype.getContext = function(type, ...args) {
+        const context =
+            originalGetContext.call(this, type, ...args);
+
+        if (
+            context &&
+            ["webgl", "webgl2", "experimental-webgl"].includes(type)
+        ) {
+            hookContext(context);
+        }
+
+        return context;
+    };
+
+    // Public engine controls.
+    const engine = {
+        enable() {
+            enabled = true;
+            log("Midnight atmosphere enabled.");
+        },
+
+        disable() {
+            enabled = false;
+            log("Midnight atmosphere disabled.");
+        },
+
+        toggle() {
+            enabled = !enabled;
+            log("Atmosphere:", enabled ? "ON" : "OFF");
+        },
+
+        get enabled() {
+            return enabled;
+        },
+
+        get contextsFound() {
+            return contextsFound;
+        },
+
+        palette: MIDNIGHT_PALETTE
+    };
+
+    // Expose engine to the page.
+    win.N1AtmosphericSky = engine;
+
+    log("Atmospheric Sky Engine v0.1.1 initialized.");
+    log("Public controls:", win.N1AtmosphericSky);
+
+})();
